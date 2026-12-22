@@ -1,0 +1,1 @@
+ALTER TABLE `fuel_requests` ADD `fuelingDate` varchar(10) DEFAULT '' NOT NULL;
