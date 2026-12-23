@@ -1,0 +1,19 @@
+{
+  "name": "Abastece — Operação Boiadeira",
+  "short_name": "Abastece",
+  "description": "Requisições de abastecimento para operações de frota.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0d141d",
+  "theme_color": "#111827",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "/abastece-icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
