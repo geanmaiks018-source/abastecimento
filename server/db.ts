@@ -1,27 +1,53 @@
 import { asc, desc, eq } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/mysql2";
+import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import postgres from "postgres";
+import * as schema from "../drizzle/schema";
 import {
   drivers,
   fuelRequests,
   fuelStations,
-  InsertUser,
+  type InsertUser,
   users,
   vehicles,
 } from "../drizzle/schema";
 import { ENV } from "./_core/env";
 
-let _db: ReturnType<typeof drizzle> | null = null;
+const globalForDb = globalThis as typeof globalThis & {
+  __abastecePgClient?: ReturnType<typeof postgres>;
+  __abasteceDb?: PostgresJsDatabase<typeof schema>;
+};
+
+function isLocalDatabaseUrl(connectionString: string) {
+  try {
+    const parsed = new URL(connectionString);
+    return parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
+  } catch {
+    return false;
+  }
+}
 
 export async function getDb() {
-  if (!_db && process.env.DATABASE_URL) {
+  if (!globalForDb.__abasteceDb && process.env.DATABASE_URL) {
     try {
-      _db = drizzle(process.env.DATABASE_URL);
+      const connectionString = process.env.DATABASE_URL;
+      const client =
+        globalForDb.__abastecePgClient ??
+        postgres(connectionString, {
+          // Disable prepared statements for compatibility with Supabase Transaction Pooler (port 6543).
+          prepare: false,
+          max: 5,
+          idle_timeout: 20,
+          connect_timeout: 10,
+          ssl: isLocalDatabaseUrl(connectionString) ? false : "require",
+        });
+      globalForDb.__abastecePgClient = client;
+      globalForDb.__abasteceDb = drizzle(client, { schema });
     } catch (error) {
       console.warn("[Database] Failed to connect:", error);
-      _db = null;
+      globalForDb.__abasteceDb = undefined;
     }
   }
-  return _db;
+  return globalForDb.__abasteceDb ?? null;
 }
 
 export async function upsertUser(user: InsertUser): Promise<void> {
@@ -30,7 +56,7 @@ export async function upsertUser(user: InsertUser): Promise<void> {
   if (!db) throw new Error("Database is not available");
 
   const values: InsertUser = { openId: user.openId };
-  const updateSet: Record<string, unknown> = {};
+  const updateSet: Record<string, unknown> = { updatedAt: new Date() };
   const textFields = ["name", "email", "loginMethod"] as const;
   for (const field of textFields) {
     if (user[field] !== undefined) {
@@ -49,10 +75,12 @@ export async function upsertUser(user: InsertUser): Promise<void> {
     values.role = "admin";
     updateSet.role = "admin";
   }
-  if (!values.lastSignedIn) values.lastSignedIn = new Date();
-  if (Object.keys(updateSet).length === 0) updateSet.lastSignedIn = new Date();
+  values.lastSignedIn ??= new Date();
 
-  await db.insert(users).values(values).onDuplicateKeyUpdate({ set: updateSet });
+  await db
+    .insert(users)
+    .values(values)
+    .onConflictDoUpdate({ target: users.openId, set: updateSet });
 }
 
 export async function getUserByOpenId(openId: string) {
@@ -80,35 +108,57 @@ export async function listDrivers() {
   return db.select().from(drivers).orderBy(asc(drivers.name));
 }
 
-export async function createFuelStation(corporateName: string, cnpj: string, networkName: string, city: string, state: string) {
+export async function createFuelStation(
+  corporateName: string,
+  cnpj: string,
+  networkName: string,
+  city: string,
+  state: string,
+) {
   const db = await getDb();
   if (!db) throw new Error("Database is not available");
-  await db.insert(fuelStations).values({ corporateName, cnpj, networkName, city, state });
-  const rows = await db.select().from(fuelStations).where(eq(fuelStations.cnpj, cnpj)).orderBy(desc(fuelStations.id)).limit(1);
+  const rows = await db
+    .insert(fuelStations)
+    .values({ corporateName, cnpj, networkName, city, state })
+    .returning();
   return rows[0];
 }
 
-export async function updateFuelStation(id: number, corporateName: string, cnpj: string, networkName: string, city: string, state: string) {
+export async function updateFuelStation(
+  id: number,
+  corporateName: string,
+  cnpj: string,
+  networkName: string,
+  city: string,
+  state: string,
+) {
   const db = await getDb();
   if (!db) throw new Error("Database is not available");
-  await db.update(fuelStations).set({ corporateName, cnpj, networkName, city, state }).where(eq(fuelStations.id, id));
-  const rows = await db.select().from(fuelStations).where(eq(fuelStations.id, id)).limit(1);
+  const rows = await db
+    .update(fuelStations)
+    .set({ corporateName, cnpj, networkName, city, state })
+    .where(eq(fuelStations.id, id))
+    .returning();
   return rows[0];
 }
 
 export async function createVehicle(plate: string, fleet: string) {
   const db = await getDb();
   if (!db) throw new Error("Database is not available");
-  await db.insert(vehicles).values({ plate, fleet });
-  const rows = await db.select().from(vehicles).where(eq(vehicles.plate, plate)).orderBy(desc(vehicles.id)).limit(1);
+  const rows = await db
+    .insert(vehicles)
+    .values({ plate, fleet })
+    .returning();
   return rows[0];
 }
 
 export async function createDriver(name: string) {
   const db = await getDb();
   if (!db) throw new Error("Database is not available");
-  await db.insert(drivers).values({ name });
-  const rows = await db.select().from(drivers).where(eq(drivers.name, name)).orderBy(desc(drivers.id)).limit(1);
+  const rows = await db
+    .insert(drivers)
+    .values({ name })
+    .returning();
   return rows[0];
 }
 
@@ -159,7 +209,9 @@ export async function createFuelRequest(input: {
 }) {
   const db = await getDb();
   if (!db) throw new Error("Database is not available");
-  await db.insert(fuelRequests).values(input);
-  const rows = await db.select().from(fuelRequests).where(eq(fuelRequests.requestCode, input.requestCode)).limit(1);
+  const rows = await db
+    .insert(fuelRequests)
+    .values(input)
+    .returning();
   return rows[0];
 }
